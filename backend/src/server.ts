@@ -17,6 +17,8 @@ import { EventBridgeService } from './services/eventBridgeService.js'
 import { MqttService } from './services/mqttService.js'
 import { SpotInstanceService } from './services/spotInstanceService.js'
 import { SpotRegionService } from './services/spotRegionService.js'
+import { InstanceMqttService } from './services/instanceMqttService.js'
+import { JobRetryService } from './services/jobRetryService.js'
 // import { GenerateService } from './services/generateService.js'
 
 const app = new Koa()
@@ -95,10 +97,20 @@ async function startServer() {
     await spotInstanceService.initialize()
     logger.info('SpotInstanceService initialized')
 
+    // Initialize Instance MQTT monitoring
+    const instanceMqttService = InstanceMqttService.getInstance()
+    await instanceMqttService.startListening()
+    logger.info('Instance MQTT monitoring initialized')
+
     // Initialize and start AutoScaler
     const autoScaler = AutoScalerService.getInstance()
     autoScaler.start()
     logger.info('AutoScaler service initialized')
+
+    // Initialize and start Job Retry Service
+    const jobRetryService = JobRetryService.getInstance()
+    jobRetryService.start()
+    logger.info('Job retry service initialized')
 
     server.listen(PORT, () => {
       logger.info(`Server running on port ${PORT} with WebSocket support`)
@@ -112,6 +124,10 @@ async function startServer() {
 process.on('SIGTERM', async () => {
   logger.info('SIGTERM received, shutting down gracefully')
   
+  // Stop Instance MQTT monitoring
+  const instanceMqttService = InstanceMqttService.getInstance()
+  await instanceMqttService.stopListening()
+  
   // Stop MQTT
   const mqttService = MqttService.getInstance()
   mqttService.disconnect()
@@ -119,6 +135,10 @@ process.on('SIGTERM', async () => {
   // Stop AutoScaler
   const autoScaler = AutoScalerService.getInstance()
   autoScaler.stop()
+  
+  // Stop Job Retry Service
+  const jobRetryService = JobRetryService.getInstance()
+  jobRetryService.stop()
   
   await mongoose.disconnect()
   process.exit(0)

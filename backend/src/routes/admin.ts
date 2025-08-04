@@ -4,6 +4,8 @@ import { SpotInstanceService } from '../services/spotInstanceService.js'
 import { SQSQueueService } from '../services/sqsQueueService.js'
 import { AutoScalerService } from '../services/autoScalerService.js'
 import { SpotRegionService } from '../services/spotRegionService.js'
+import { EC2EventsService } from '../services/ec2EventsService.js'
+import { JobRetryService } from '../services/jobRetryService.js'
 import logger from '../utils/logger.js'
 import { verifySession } from 'supertokens-node/recipe/session/framework/koa/index.js'
 
@@ -522,6 +524,87 @@ router.post('/regions', verifySession(), requireAdmin, async (ctx: Context) => {
     logger.error('Failed to create region', error)
     ctx.status = 500
     ctx.body = { error: (error as Error).message || 'Failed to create region' }
+  }
+})
+
+// === EC2 EVENTBRIDGE WEBHOOKS ===
+
+// Webhook endpoint for EC2 state change events from EventBridge
+router.post('/ec2/events', async (ctx: Context) => {
+  try {
+    const event = ctx.request.body as any
+    const eventType = ctx.headers['x-event-type'] as string
+    
+    logger.info('Received EC2 event', { eventType, event })
+    
+    const ec2EventsService = EC2EventsService.getInstance()
+    
+    switch (eventType) {
+      case 'ec2-state-change':
+        if (event && event['detail-type'] === 'EC2 Instance State-change Notification') {
+          await ec2EventsService.handleStateChangeEvent(event as any)
+        }
+        break
+        
+      case 'spot-interruption':
+        if (event && event['detail-type'] === 'EC2 Spot Instance Interruption Warning') {
+          await ec2EventsService.handleSpotInterruptionEvent(event as any)
+        }
+        break
+        
+      default:
+        logger.warn('Unknown EC2 event type', { eventType })
+    }
+    
+    ctx.body = { received: true, timestamp: new Date().toISOString() }
+  } catch (error) {
+    logger.error('Failed to process EC2 event', error)
+    ctx.status = 500
+    ctx.body = { error: 'Failed to process EC2 event' }
+  }
+})
+
+// Setup EventBridge rules (admin only)
+router.post('/ec2/setup-events', verifySession(), requireAdmin, async (ctx: Context) => {
+  try {
+    const ec2EventsService = EC2EventsService.getInstance()
+    await ec2EventsService.setupEventBridgeRules()
+    
+    logger.info('EventBridge rules setup initiated by admin', { userId: ctx.state.userId })
+    
+    ctx.body = {
+      success: true,
+      message: 'EventBridge rules for EC2 monitoring have been set up'
+    }
+  } catch (error) {
+    logger.error('Failed to setup EventBridge rules', error)
+    ctx.status = 500
+    ctx.body = { error: (error as Error).message || 'Failed to setup EventBridge rules' }
+  }
+})
+
+// Retry stuck job
+router.post('/jobs/:jobId/retry', verifySession(), requireAdmin, async (ctx: Context) => {
+  try {
+    const { jobId } = ctx.params
+    const jobRetryService = JobRetryService.getInstance()
+    
+    const success = await jobRetryService.retryJobById(jobId)
+    
+    if (success) {
+      logger.info(`Job ${jobId} retry initiated by admin`, { userId: ctx.state.userId })
+      ctx.body = {
+        success: true,
+        message: `Job ${jobId} has been requeued for processing`
+      }
+    } else {
+      ctx.status = 404
+      ctx.body = { error: 'Job not found or already completed' }
+    }
+  } catch (error) {
+    logger.error(`Failed to retry job ${ctx.params.jobId}`, error)
+    ctx.status = 500
+    ctx.body = { error: (error as Error).message || 'Failed to retry job' }
   }
 })
 
